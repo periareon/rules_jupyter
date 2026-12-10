@@ -5,15 +5,20 @@ import re
 import shutil
 from pathlib import Path
 
-_SO_PATTERN = re.compile(r"\.so(\.\d+)*$")
+# Shared libraries, plus the `.chk` signature files NSS ships next to
+# `libsoftokn3` and `libfreeblpriv3`. NSS enters FIPS mode on its own when the
+# kernel does (`/proc/sys/crypto/fips_enabled` is `1`) and then verifies those
+# libraries against their `.chk` files; if the files are missing, NSS fails to
+# initialize and Chromium aborts.
+_LIBRARY_FILE_PATTERN = re.compile(r"\.so(\.\d+)*$|\.chk$")
 
 
-def _is_shared_lib(path: Path) -> bool:
-    return bool(_SO_PATTERN.search(path.name)) and path.is_file()
+def _is_library_file(path: Path) -> bool:
+    return bool(_LIBRARY_FILE_PATTERN.search(path.name)) and path.is_file()
 
 
 def main() -> None:
-    """Collect .so files from debian archive inputs into a flat output directory."""
+    """Collect .so (and NSS .chk) files from debian archive inputs into a flat output directory."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--output-dir",
@@ -34,7 +39,7 @@ def main() -> None:
 
     seen: set[str] = set()
     for dep_file in args.dep_file:
-        if not _is_shared_lib(dep_file):
+        if not _is_library_file(dep_file):
             continue
         if dep_file.name in seen:
             continue

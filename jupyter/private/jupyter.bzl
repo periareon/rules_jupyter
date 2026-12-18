@@ -26,6 +26,14 @@ _REPORTS = {
     "webpdf": struct(output = "out_webpdf", template = None, requires = "playwright_browsers_dir"),
 }
 
+# Reports whose nbconvert exporters convert markdown cells through pandoc.
+_PANDOC_REPORTS = ["latex", "markdown", "pdf", "rst"]
+
+# Reports which can only show plotly figures as static PNGs. The PNGs are
+# screenshots taken with Playwright, mirrored by `ReportFormat.plotly_png`
+# in `tools/process_wrappers/exporters.py`.
+_PLOTLY_PNG_REPORTS = ["latex", "pdf", "webpdf"]
+
 _REPORTS_DOC = (
     "Valid values: `html`, `latex`, `markdown` (requires `jupyter_toolchain.pandoc`), `pdf` (requires " +
     "`jupyter_toolchain.latex_engine`), `rst`, `webpdf` (requires `jupyter_toolchain.playwright_browsers_dir`)."
@@ -120,7 +128,7 @@ def _add_kernelspec_args(args, kernelspec, workspace_name = None):
     else:
         args.add("--kernelspec", _rlocationpath(kernelspec.spec, workspace_name))
 
-def _notebook_args(ctx, toolchain, notebook_info, reports, workspace_name = None):
+def _notebook_args(ctx, toolchain, notebook_info, reports, workspace_name = None, all_tools = False):
     """Build the command line flags shared by every process wrapper.
 
     Args:
@@ -131,6 +139,8 @@ def _notebook_args(ctx, toolchain, notebook_info, reports, workspace_name = None
         workspace_name (str, optional): When set, files are rendered as
             rlocationpaths for runfiles lookups. Otherwise files are passed
             as-is so their paths can be mapped within actions.
+        all_tools (bool, optional): Provide pandoc and Playwright regardless
+            of `reports`, for wrappers whose exports are chosen interactively.
 
     Returns:
         struct: `args` (Args), `kernel` (see `_resolve_kernel`) and `files`
@@ -157,13 +167,17 @@ def _notebook_args(ctx, toolchain, notebook_info, reports, workspace_name = None
     if kernel.spec:
         _add_kernelspec_args(args, kernel.spec, workspace_name)
 
-    files = [toolchain.all_files]
-    if toolchain.pandoc:
+    files = []
+    needs_pandoc = all_tools or [report for report in reports if report in _PANDOC_REPORTS]
+    if toolchain.pandoc and needs_pandoc:
         _add_path("--pandoc", toolchain.pandoc)
-    if toolchain.playwright_browsers_dir:
+        files.append(toolchain.pandoc_files)
+    needs_playwright = all_tools or [report for report in reports if report in _PLOTLY_PNG_REPORTS]
+    if toolchain.playwright_browsers_dir and needs_playwright:
         _add_path("--playwright_browsers_dir", toolchain.playwright_browsers_dir)
-    if toolchain.playwright_ld_library_dir:
-        _add_path("--ld_library_dir", toolchain.playwright_ld_library_dir)
+        if toolchain.playwright_ld_library_dir:
+            _add_path("--ld_library_dir", toolchain.playwright_ld_library_dir)
+        files.append(toolchain.playwright_files)
     if "pdf" in reports:
         _add_path("--latex_engine", toolchain.latex_engine)
         _add_path("--latex_format", toolchain.latex_format)
@@ -473,7 +487,7 @@ jupyter_report = rule(
             doc = "Output path for a Markdown report. If specified, the notebook will be converted to Markdown format. Requires `jupyter_toolchain.pandoc`.",
         ),
         "out_notebook": attr.output(
-            doc = "Output path for the executed notebook (`.ipynb` file with cell outputs). If not specified, a default name is generated.",
+            doc = "Output path for the executed notebook (`.ipynb` file with cell outputs). If not specified, a default name is generated. Plotly outputs gain a static `image/png` only when a `latex`, `pdf` or `webpdf` report is also requested.",
         ),
         "out_pdf": attr.output(
             doc = "Output path for a PDF report generated via LaTeX. Requires `jupyter_toolchain.latex_engine`. For a browser rendered PDF that does not need LaTeX see `out_webpdf`.",
@@ -787,7 +801,8 @@ def _jupyter_lab_impl(ctx):
     toolchain = ctx.toolchains[TOOLCHAIN_TYPE]
     notebook_info = ctx.attr.notebook[JupyterNotebookInfo]
 
-    common = _notebook_args(ctx, toolchain, notebook_info, [], ctx.workspace_name)
+    # Exports are requested from the Lab UI, so every tool is provided.
+    common = _notebook_args(ctx, toolchain, notebook_info, [], ctx.workspace_name, all_tools = True)
     args = common.args
 
     notebook_rloc = _rlocationpath(notebook_info.notebook, ctx.workspace_name)

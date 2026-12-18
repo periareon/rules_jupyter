@@ -36,6 +36,7 @@ from tools.process_wrappers.exporters import (
     ReportRequest,
     configure_latex,
     export_report,
+    has_plotly_outputs,
     parse_exporter_config,
     parse_report_templates,
     postprocess_notebook_outputs,
@@ -559,6 +560,8 @@ class NotebookSession:  # pylint: disable=too-many-instance-attributes
     report_templates: dict[str, str] = field(default_factory=dict)
     exporter_config: Optional[Any] = None
     latex: Optional[LatexSettings] = None
+    playwright: bool = False
+    """Whether the toolchain's Playwright browsers were provided."""
 
     def execute(self, *, suppress_log: bool) -> nbformat.NotebookNode:
         """Execute the notebook and post-process its outputs.
@@ -584,7 +587,17 @@ class NotebookSession:  # pylint: disable=too-many-instance-attributes
             sys.exit(1)
         logging.debug("Notebook execution completed successfully")
 
-        postprocess_notebook_outputs(notebook)
+        # Only reports which cannot embed interactive HTML need the PNGs, so
+        # other targets do not launch (or depend on) a browser.
+        png_reports = [r.format.name for r in self.reports if r.format.plotly_png]
+        if png_reports and not self.playwright and has_plotly_outputs(notebook):
+            raise RuntimeError(
+                "Notebook produces plotly graphs but the Playwright toolchain is "
+                "not configured, so they cannot be rendered in "
+                f"{', '.join(png_reports)} reports. Set `playwright_browsers_dir` "
+                "on your `jupyter_toolchain`."
+            )
+        postprocess_notebook_outputs(notebook, render_png=bool(png_reports))
         return notebook
 
     def write_reports(
@@ -637,6 +650,23 @@ def _configure_tools(
         args.bibtex,
         tmp_dir,
     )
+
+
+def _check_report_tools(args: argparse.Namespace) -> None:
+    """Fail early when a requested report was not given the tool it requires.
+
+    The rules only provide a tool to targets declaring a report which needs
+    it, so a report first requested on the command line of `bazel run` may
+    find it missing.
+    """
+    for request in args.reports:
+        requires = request.format.requires
+        if requires and not getattr(args, requires):
+            raise ValueError(
+                f"`{request.format.name}` reports require `--{requires}`, which "
+                "was not provided. Add the report to the `reports` attribute of "
+                f"the target and set `jupyter_toolchain.{requires}`."
+            )
 
 
 def _table_resolver(rlocations: dict[str, Path]) -> Callable[[str], Path]:
@@ -706,6 +736,7 @@ def notebook_session(
             for var in RUNFILES_ENV_VARS:
                 os.environ.pop(var, None)
 
+        _check_report_tools(args)
         latex = _configure_tools(args, tmp_dir)
 
         if args.cwd_mode == CwdMode.NOTEBOOK_ROOT:
@@ -728,4 +759,5 @@ def notebook_session(
                 else None
             ),
             latex=latex,
+            playwright=args.playwright_browsers_dir is not None,
         )

@@ -17,31 +17,35 @@ def _jupyter_toolchain_impl(ctx):
         runfiles = jupyter_target[DefaultInfo].default_runfiles,
     )
 
-    all_files = []
+    # Like LaTeX below, pandoc and Playwright are large, so their files are
+    # tracked separately and only pulled into actions and runfiles that
+    # produce reports needing them.
+    pandoc_files = []
     pandoc = None
     if ctx.attr.pandoc:
         pandoc = ctx.file.pandoc
         if DefaultInfo in ctx.attr.pandoc:
-            all_files.extend([
+            pandoc_files.extend([
                 ctx.attr.pandoc[DefaultInfo].files,
                 ctx.attr.pandoc[DefaultInfo].default_runfiles.files,
             ])
 
+    playwright_files = []
     playwright_browsers_dir = None
     if ctx.file.playwright_browsers_dir:
         playwright_browsers_dir = ctx.file.playwright_browsers_dir
-        all_files.append(depset([playwright_browsers_dir]))
+        playwright_files.append(depset([playwright_browsers_dir]))
 
     playwright_ld_library_dir = None
     if ctx.attr.playwright_ld_library_dir:
         ld_lib_files = ctx.attr.playwright_ld_library_dir[DefaultInfo].files.to_list()
         if ld_lib_files:
             playwright_ld_library_dir = ld_lib_files[0]
-            all_files.append(depset([playwright_ld_library_dir]))
+            playwright_files.append(depset([playwright_ld_library_dir]))
 
     # LaTeX support is optional and its texmf trees are large, so the
-    # files are tracked separately from `all_files` and only pulled into
-    # actions and runfiles that actually produce PDF output.
+    # files are tracked separately and only pulled into actions and
+    # runfiles that actually produce PDF output.
     latex_engine = None
     latex_format = None
     latex_texmf_cnf = None
@@ -102,7 +106,8 @@ def _jupyter_toolchain_impl(ctx):
             latex_texmf_cnf = latex_texmf_cnf,
             bibtex = bibtex,
             latex_files = depset(transitive = latex_files),
-            all_files = depset(transitive = all_files),
+            pandoc_files = depset(transitive = pandoc_files),
+            playwright_files = depset(transitive = playwright_files),
         ),
         default_info,
         jupyter_target[PyInfo],
@@ -204,13 +209,13 @@ jupyter_toolchain(
             allow_single_file = True,
         ),
         "pandoc": attr.label(
-            doc = "The Pandoc executable for converting notebooks to various output formats (HTML, LaTeX, PDF, etc.).",
+            doc = "The Pandoc executable for converting notebooks to various output formats (LaTeX, Markdown, PDF, RST). Only provided to targets whose reports need it and to `jupyter_lab`; notebooks which call pandoc themselves should depend on it directly.",
             allow_single_file = True,
             cfg = "exec",
             executable = True,
         ),
         "playwright_browsers_dir": attr.label(
-            doc = "A directory containing the results of `playwright install`.",
+            doc = "A directory containing the results of `playwright install`. Used for `webpdf` reports and to render plotly figures as static images for `latex`, `pdf` and `webpdf` reports. Only provided to targets requesting those reports and to `jupyter_lab`; notebooks which drive a browser themselves should depend on one directly.",
             allow_single_file = True,
         ),
         "playwright_ld_library_dir": attr.label(

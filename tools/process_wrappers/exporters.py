@@ -54,6 +54,10 @@ class ReportFormat:
     templates: Optional[dict[str, dict[str, str]]] = None
     """Named layouts mapped to exporter arguments. ``None`` forwards the
     requested name as ``template_name``."""
+    requires: Optional[str] = None
+    """The toolchain flag (e.g. ``pandoc``) the report cannot be made without."""
+    plotly_png: bool = False
+    """Whether plotly figures can only be shown as static PNGs."""
 
     def exporter_class(self, latex: Optional[LatexSettings]) -> type:
         """The exporter class, bound to the LaTeX toolchain where relevant."""
@@ -83,11 +87,29 @@ REPORT_FORMATS: dict[str, ReportFormat] = {
     fmt.name: fmt
     for fmt in (
         ReportFormat("html", ".html", "HTMLExporter"),
-        ReportFormat("latex", ".tex", "LatexExporter", templates=_LATEX_TEMPLATE_TYPES),
-        ReportFormat("markdown", ".md", "MarkdownExporter"),
-        ReportFormat("pdf", ".tex.pdf", "PDFExporter"),
+        ReportFormat(
+            "latex",
+            ".tex",
+            "LatexExporter",
+            templates=_LATEX_TEMPLATE_TYPES,
+            plotly_png=True,
+        ),
+        ReportFormat("markdown", ".md", "MarkdownExporter", requires="pandoc"),
+        ReportFormat(
+            "pdf",
+            ".tex.pdf",
+            "PDFExporter",
+            requires="latex_engine",
+            plotly_png=True,
+        ),
         ReportFormat("rst", ".rst", "RSTExporter"),
-        ReportFormat("webpdf", ".html.pdf", "WebPDFExporter"),
+        ReportFormat(
+            "webpdf",
+            ".html.pdf",
+            "WebPDFExporter",
+            requires="playwright_browsers_dir",
+            plotly_png=True,
+        ),
     )
 }
 """Every report format, keyed by name. Mirrored by `_REPORTS` in `jupyter.bzl`."""
@@ -441,18 +463,8 @@ def _render_plotly_png_playwright(html: str) -> bytes:
         os.unlink(html_path)
 
 
-def _postprocess_plotly_outputs(notebook: nbformat.NotebookNode) -> None:
-    """Convert plotly MIME outputs to renderable formats.
-
-    Plotly's default IPython renderer produces ``application/vnd.plotly.v1+json``
-    which nbconvert cannot render. This function adds ``text/html`` (interactive,
-    with embedded plotly.js) and ``image/png`` (static, via Playwright screenshot)
-    representations so that HTML and WebPDF exports display the charts.
-
-    Plotly is imported conditionally -- it is only needed when the notebook
-    actually produced plotly outputs. The notebook's own deps are available
-    at runtime because the wrapper venv merges notebook and tool deps.
-    """
+def _plotly_outputs(notebook: nbformat.NotebookNode) -> list[dict[str, Any]]:
+    """Collect the cell outputs carrying plotly's MIME type."""
     plotly_outputs: list[dict[str, Any]] = []
     for cell in notebook.cells:
         if cell.cell_type != "code":
@@ -461,7 +473,30 @@ def _postprocess_plotly_outputs(notebook: nbformat.NotebookNode) -> None:
             if output.get("output_type") in ("display_data", "execute_result"):
                 if _PLOTLY_MIME in output.get("data", {}):
                     plotly_outputs.append(output)
+    return plotly_outputs
 
+
+def has_plotly_outputs(notebook: nbformat.NotebookNode) -> bool:
+    """Whether any cell of an executed notebook displayed a plotly figure."""
+    return bool(_plotly_outputs(notebook))
+
+
+def _postprocess_plotly_outputs(
+    notebook: nbformat.NotebookNode, *, render_png: bool
+) -> None:
+    """Convert plotly MIME outputs to renderable formats.
+
+    Plotly's default IPython renderer produces ``application/vnd.plotly.v1+json``
+    which nbconvert cannot render. This function adds ``text/html`` (interactive,
+    with embedded plotly.js) and, when *render_png* is set, ``image/png``
+    (static, via Playwright screenshot) representations so that HTML, LaTeX
+    and PDF exports display the charts.
+
+    Plotly is imported conditionally -- it is only needed when the notebook
+    actually produced plotly outputs. The notebook's own deps are available
+    at runtime because the wrapper venv merges notebook and tool deps.
+    """
+    plotly_outputs = _plotly_outputs(notebook)
     if not plotly_outputs:
         return
 
@@ -475,16 +510,10 @@ def _postprocess_plotly_outputs(notebook: nbformat.NotebookNode) -> None:
         )
         return
 
-    browsers_path = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
-    if not browsers_path:
-        raise RuntimeError(
-            "Notebook produces plotly graphs but the Playwright toolchain is "
-            "not configured. Set `playwright_browsers_dir` on your "
-            "`jupyter_toolchain` to enable plotly graph rendering in reports."
-        )
-
     logging.debug(
-        "Post-processing %d plotly output(s) via Playwright", len(plotly_outputs)
+        "Post-processing %d plotly output(s), rendering PNGs: %s",
+        len(plotly_outputs),
+        render_png,
     )
 
     for output in plotly_outputs:
@@ -495,16 +524,26 @@ def _postprocess_plotly_outputs(notebook: nbformat.NotebookNode) -> None:
             full_html=False, include_plotlyjs=True
         )
 
-        full_html = fig.to_html(full_html=True, include_plotlyjs=True)
-        png_bytes = _render_plotly_png_playwright(full_html)
-        output["data"]["image/png"] = base64.b64encode(png_bytes).decode("ascii")
+        if render_png:
+            full_html = fig.to_html(full_html=True, include_plotlyjs=True)
+            png_bytes = _render_plotly_png_playwright(full_html)
+            output["data"]["image/png"] = base64.b64encode(png_bytes).decode("ascii")
 
 
-def postprocess_notebook_outputs(notebook: nbformat.NotebookNode) -> None:
+def postprocess_notebook_outputs(
+    notebook: nbformat.NotebookNode, *, render_png: bool
+) -> None:
     """Post-process cell outputs so non-standard MIME types render in reports.
 
     Scans executed notebook cells for library-specific MIME types that
     nbconvert cannot render (e.g. plotly's ``application/vnd.plotly.v1+json``)
     and converts them to standard formats (``text/html``, ``image/png``).
+
+    Args:
+        notebook: The executed notebook.
+        render_png: Whether to screenshot figures with the toolchain's
+            Playwright. Decided by the caller from the requested reports so
+            a ``PLAYWRIGHT_BROWSERS_PATH`` inherited from the host is never
+            what turns it on.
     """
-    _postprocess_plotly_outputs(notebook)
+    _postprocess_plotly_outputs(notebook, render_png=render_png)

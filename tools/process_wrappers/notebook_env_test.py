@@ -500,6 +500,36 @@ class TestNotebookSession:
             )
             assert kernel_json["argv"][0] == str(binary.absolute())
 
+    @pytest.mark.parametrize(
+        ("report", "flag"),
+        [
+            ("markdown", "pandoc"),
+            ("pdf", "latex_engine"),
+            ("webpdf", "playwright_browsers_dir"),
+        ],
+    )
+    def test_report_without_tool_raises(
+        self, tmp_path: Path, report: str, flag: str
+    ) -> None:
+        """Reports fail early when the tool they require was not provided."""
+        args = self._args(tmp_path, "--report", report)
+
+        with pytest.raises(ValueError, match=f"require `--{flag}`"):
+            with notebook_session(args, runfiles=None, tmp_dir=tmp_path):
+                pass
+
+    def test_playwright_recorded(self, tmp_path: Path) -> None:
+        """The session knows whether the toolchain's browsers were provided."""
+        browsers = tmp_path / "browsers"
+        browsers.mkdir()
+        args = self._args(
+            tmp_path, "--playwright_browsers_dir", str(browsers), "--report", "webpdf"
+        )
+
+        with notebook_session(args, runfiles=None, tmp_dir=tmp_path) as session:
+            assert session.playwright
+            assert [r.format.name for r in session.reports] == ["webpdf"]
+
     def test_cwd_mode_execution_root(self, tmp_path: Path) -> None:
         """``execution_root`` keeps the process working directory."""
         args = self._args(tmp_path)

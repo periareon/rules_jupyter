@@ -319,9 +319,18 @@ jupyter_notebook(
     toolchains = [TOOLCHAIN_TYPE],
 )
 
-def _create_executable(ctx, notebook, runner, runner_main, cfg = "target"):
-    venv_toolchain = py_venv_common.get_toolchain(ctx, cfg = cfg)
+def _wrapper_py_info(ctx, notebook, runner, runner_main):
+    """Combine a process wrapper with the notebook it runs.
 
+    Args:
+        ctx (ctx): The rule's context object.
+        notebook (Target): The `jupyter_notebook` target.
+        runner (Target): The wrapper's `py_binary`.
+        runner_main (File): The wrapper's main source file.
+
+    Returns:
+        tuple: The `PyInfo` and runfiles of the wrapper's venv.
+    """
     dep_info = py_venv_common.create_dep_info(
         ctx = ctx,
         deps = [notebook, runner],
@@ -334,17 +343,35 @@ def _create_executable(ctx, notebook, runner, runner_main, cfg = "target"):
         dep_info = dep_info,
     )
 
-    executable, runfiles = py_venv_common.create_venv_entrypoint(
+    return py_info, dep_info.runfiles
+
+def _create_executable(ctx, notebook, runner, runner_main):
+    """Create a wrapper executable for `bazel run` and `bazel test`."""
+    py_info, runfiles = _wrapper_py_info(ctx, notebook, runner, runner_main)
+
+    return py_venv_common.create_venv_entrypoint(
         ctx = ctx,
-        venv_toolchain = venv_toolchain,
+        venv_toolchain = py_venv_common.get_toolchain(ctx, cfg = "target"),
         py_info = py_info,
         main = runner_main,
-        use_runfiles_in_entrypoint = False if cfg == "exec" else True,
-        force_runfiles = True if cfg == "exec" else False,
-        runfiles = dep_info.runfiles,
+        runfiles = runfiles,
     )
 
-    return executable, runfiles
+def _create_action_venv(ctx, notebook, runner, runner_main):
+    """Create what's needed to run a wrapper within a build action.
+
+    Returns:
+        struct: See `py_venv_common.create_venv_action`.
+    """
+    py_info, runfiles = _wrapper_py_info(ctx, notebook, runner, runner_main)
+
+    return py_venv_common.create_venv_action(
+        ctx = ctx,
+        venv_toolchain = py_venv_common.get_toolchain(ctx, cfg = "exec"),
+        py_info = py_info,
+        main = runner_main,
+        runfiles = runfiles,
+    )
 
 def _expand_args(ctx, args, targets, known_variables):
     expanded = []
@@ -393,12 +420,19 @@ def _jupyter_report_impl(ctx):
     args.add("--")
 
     known_variables = _known_variables(ctx)
-    args.add_all(_expand_args(ctx, ctx.attr.args, ctx.attr.data, known_variables))
+    notebook_args = _expand_args(ctx, ctx.attr.args, ctx.attr.data, known_variables)
+    args.add_all(notebook_args)
     env = _expand_env(ctx, ctx.attr.env, ctx.attr.data, known_variables)
 
-    reporter, runfiles = _create_executable(
+    # Every path the wrapper is given goes through `Args`, which Bazel can
+    # rewrite. `args` and `env` are plain strings though, so a location
+    # expanded into them would keep naming the unmapped path.
+    execution_requirements = {}
+    if notebook_args == ctx.attr.args and env == ctx.attr.env:
+        execution_requirements = _PATH_MAPPING_REQUIREMENTS
+
+    venv = _create_action_venv(
         ctx = ctx,
-        cfg = "exec",
         runner = ctx.attr._reporter,
         runner_main = ctx.file._reporter_main,
         notebook = ctx.attr.notebook,
@@ -413,16 +447,13 @@ def _jupyter_report_impl(ctx):
     ctx.actions.run(
         mnemonic = "JupyterReport",
         progress_message = "JupyterReport %{label}",
-        executable = reporter,
-        arguments = [args],
+        executable = venv.executable,
+        arguments = venv.arguments + [args],
         inputs = depset([notebook_info.notebook] + ctx.files.data, transitive = [notebook_info.data] + common.files + kernel_inputs),
         outputs = outputs.values(),
-        tools = [depset(transitive = [runfiles.files] + common.files)] + kernel_tools,
+        tools = [depset(transitive = [venv.tools] + common.files)] + kernel_tools,
         env = env | ctx.configuration.default_shell_env,
-        # TODO: Declare `_PATH_MAPPING_REQUIREMENTS` once rules_venv entrypoints
-        # created with `use_runfiles_in_entrypoint = False` stop embedding
-        # execpaths in the entrypoint script and runfiles collection. All paths
-        # on this command line are already passed through `Args`.
+        execution_requirements = execution_requirements,
         # Pandoc, LaTeX, browsers and kernels come from the Jupyter toolchain.
         toolchain = TOOLCHAIN_TYPE,
     )
@@ -599,7 +630,6 @@ def _runner_providers(ctx, common, runner, runner_main, args_file_var, env = {},
 
     executable, runfiles = _create_executable(
         ctx = ctx,
-        cfg = "target",
         runner = runner,
         runner_main = runner_main,
         notebook = ctx.attr.notebook,
@@ -885,7 +915,7 @@ Then run: `bazel run :my_lab`
             allow_files = True,
         ),
         "env": attr.string_dict(
-            doc = "Environment variables to set when launching the server. Values support location expansion (e.g., `$(location :target)`).",
+            doc = "Environment variables to set when launching the server. Values support location expansion (e.g., `$(execpath :target)`).",
         ),
         "env_inherit": attr.string_list(
             doc = "Specifies additional environment variables to inherit from the external environment.",

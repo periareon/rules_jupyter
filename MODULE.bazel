@@ -5,13 +5,13 @@ module(
     version = "0.10.0",
 )
 
-bazel_dep(name = "rules_venv", version = "0.38.1")
+bazel_dep(name = "rules_venv", version = "0.41.0")
 bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "bazel_skylib", version = "1.9.0")
 
 bazel_dep(name = "rules_req_compile", version = "1.7.1", dev_dependency = True)
-bazel_dep(name = "rules_rust_mdbook", version = "0.75.0", dev_dependency = True)
-bazel_dep(name = "rules_shell", version = "0.8.0", dev_dependency = True)
+bazel_dep(name = "rules_rust_mdbook", version = "0.76.0", dev_dependency = True)
+bazel_dep(name = "rules_shell", version = "0.10.0", dev_dependency = True)
 bazel_dep(name = "stardoc", version = "0.8.0", dev_dependency = True)
 bazel_dep(name = "texlive", version = "2026.1.bcr.1", dev_dependency = True)
 bazel_dep(name = "texlive-texmf", version = "2026.1", dev_dependency = True)

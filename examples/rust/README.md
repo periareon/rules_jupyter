@@ -12,9 +12,10 @@ Bazel. The kernel does need a C linker (`cc`) on the host for `cargo`.
 ## Files
 
 - `BUILD.bazel` - The `jupyter_toolchain` listing the kernel, and the notebook targets.
-- `kernel/` - The kernel: the `evcxr_jupyter` binary with the `rules_rust` toolchain's `cargo` on `PATH`.
-  `Cargo.lock` and `Cargo.Bazel.lock` pin the crates it is built from; `evcxr_build.patch` lets its
-  build script find `rustc` and `cargo` without `PATH`.
+- `kernel/` - The kernel: the `evcxr_jupyter` binary with the `rules_rust` toolchain's `cargo` and `rustc`
+  on `PATH`. `Cargo.lock` and `cargo-bazel-lock.json` pin the crates it is built from; `evcxr_build.patch` lets
+  its build script find `rustc` and `cargo` without `PATH`, makes the kernel prefer `PATH` over a
+  host `rustup` and adds `EVCXR_RUSTC_ARGS`, through which the kernel passes the toolchain's sysroot to `rustc`.
 - `notebook.rs` - The notebook in [Jupytext](https://jupytext.readthedocs.io/en/latest/) percent format.
 
 ## Usage
@@ -45,9 +46,17 @@ jupyter_kernelspec(
     data = [
         ":evcxr_jupyter",
         "@rules_rust//rust/toolchain:current_rust_stdlib_files",
+        "@rules_rust//rust/toolchain:current_rustc_lib_files",
     ],
+    # Arguments for every `rustc` evcxr runs: the toolchain's sysroot, two levels above `bin/rustc`.
+    env = {
+        "EVCXR_RUSTC_ARGS": "--sysroot=$(rlocationpath @rules_rust//rust/toolchain:current_rustc_files)/../..",
+    },
     # Directories prepended to `PATH`; this is how evcxr finds `cargo` and `rustc`.
-    path_tools = ["@rules_rust//rust/toolchain:current_cargo_files"],
+    path_tools = [
+        "@rules_rust//cargo:current_cargo_toolchain",
+        "@rules_rust//rust/toolchain:current_rustc_files",
+    ],
     # evcxr's ZeroMQ is built with TCP transport only.
     transport = "tcp",
     # A file holding the cell that forwards notebook `args`; `{args}` is a JSON array.

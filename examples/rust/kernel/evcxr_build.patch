@@ -1,7 +1,17 @@
 evcxr's build script records where `rustc` and `cargo` live by searching PATH,
 which Bazel build scripts do not have. rules_rust hands them the toolchain's
-binaries through `RUSTC` and `CARGO` instead; at run time evcxr still prefers
-whatever is on PATH, so the recorded paths are only fallbacks.
+binaries through `RUSTC` and `CARGO` instead.
+
+At run time evcxr asks `rustup` for `rustc` and `cargo` before it looks at
+PATH, so a Rust installation on the host replaces the toolchain the kernel
+puts on PATH wherever `rustup` is visible (`bazel run`, Jupyter Lab). PATH is
+searched first instead; `rustup` and the recorded paths are only fallbacks.
+
+The rules_rust toolchain's `rustc` only finds the standard library when it is
+given `--sysroot`. `EVCXR_RUSTC_ARGS` holds extra arguments, one per line, for
+every `rustc` evcxr runs, directly or (as cargo's `RUSTC_WRAPPER`) for cargo.
+`<component>/..` pairs in them are resolved lexically so the sysroot can be
+written relative to the `rustc` file, the only path a kernelspec can name.
 
 --- a/build.rs
 +++ b/build.rs
@@ -25,3 +35,93 @@ whatever is on PATH, so the recorded paths are only fallbacks.
      let utf8_path = path.to_str().expect("Path isn't valid UTF-8");
      std::fs::write(out_dir.join("cargo_path"), utf8_path).unwrap();
  }
+--- a/src/eval_context.rs
++++ b/src/eval_context.rs
+@@ -225,7 +225,11 @@
+                 .arg("--message-format=json");
+         }
+ 
+-        if self.allow_static_linking && self.cache_bytes == 0 {
++        // The extra rustc arguments are added by our rustc wrapper.
++        if self.allow_static_linking
++            && self.cache_bytes == 0
++            && crate::module::extra_rustc_args().is_empty()
++        {
+             if let Some(sccache) = &self.sccache {
+                 command.env("RUSTC_WRAPPER", sccache);
+             }
+@@ -2060,10 +2064,10 @@
+ /// correctly. This mostly happens when people set PATH in their bashrc, then run evcxr_jupyter from
+ /// vscode.
+ fn default_tool_path(tool: &str, fallback: &str) -> Result<PathBuf> {
+-    if let Some(path) = rustup_tool_path(None, tool) {
++    if let Ok(path) = which::which(tool) {
+         return Ok(path);
+     }
+-    if let Ok(path) = which::which(tool) {
++    if let Some(path) = rustup_tool_path(None, tool) {
+         return Ok(path);
+     }
+     let path = PathBuf::from(fallback);
+@@ -2134,6 +2138,7 @@
+     let libdir_bytes = std::process::Command::new(rustc)
+         .arg("--print")
+         .arg("target-libdir")
++        .args(crate::module::extra_rustc_args())
+         .output()?
+         .stdout;
+     let libdir = std::str::from_utf8(&libdir_bytes)?;
+--- a/src/module.rs
++++ b/src/module.rs
+@@ -29,6 +29,35 @@
+ pub(crate) mod cache;
+ 
+ pub(crate) const CORE_EXTERN_ENV: &str = "EVCXR_CORE_EXTERN";
++pub(crate) const RUSTC_ARGS_ENV: &str = "EVCXR_RUSTC_ARGS";
++
++/// Returns the extra arguments for every `rustc` invocation: one per line of `EVCXR_RUSTC_ARGS`.
++/// `<component>/..` pairs are resolved lexically, so that a directory can be given relative to a
++/// file (e.g. `--sysroot=<sysroot>/bin/rustc/../..`), which the OS would otherwise reject.
++pub(crate) fn extra_rustc_args() -> Vec<String> {
++    let Ok(value) = std::env::var(RUSTC_ARGS_ENV) else {
++        return Vec::new();
++    };
++    value
++        .lines()
++        .map(str::trim)
++        .filter(|arg| !arg.is_empty())
++        .map(resolve_parent_dirs)
++        .collect()
++}
++
++fn resolve_parent_dirs(arg: &str) -> String {
++    let mut parts: Vec<&str> = Vec::new();
++    for part in arg.split('/') {
++        // The first part is the root (or a flag's `name=` prefix) and is never removed.
++        if part == ".." && parts.len() > 1 && parts.last() != Some(&"..") {
++            parts.pop();
++        } else {
++            parts.push(part);
++        }
++    }
++    parts.join("/")
++}
+ pub(crate) const CACHE_ENABLED_ENV: &str = "EVCXR_CACHE_ENABLED";
+ const EXECUTION_SO_PATH_FILE: &str = ".evcxr-execution-so";
+ const EXECUTION_SO_PATH_ENV: &str = "EVCXR_EXECUTION_SO_PATH";
+@@ -411,6 +440,7 @@
+ 
+     if !should_force_dylibs() {
+         command.args(args);
++        command.args(extra_rustc_args());
+         return Ok(command);
+     }
+ 
+@@ -478,6 +508,7 @@
+     if !got_prefer_dynamic {
+         command.arg("-C").arg("prefer-dynamic");
+     }
++    command.args(extra_rustc_args());
+     Ok(command)
+ }
+ 

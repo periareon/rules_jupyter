@@ -18,7 +18,7 @@ exports_files([
 # The `pkg` extension in `MODULE.bazel` turns the manifest into `@julia_deps//:<Package>`.
 julia_pkg_resolve(
     name = "pkg_update",
-    manifests = {"Manifest.toml": "1.12"},
+    manifests = {"Manifest.toml": "1.12.5"},
     project_toml = "Project.toml",
 )
 

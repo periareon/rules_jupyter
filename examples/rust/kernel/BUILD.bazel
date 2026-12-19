@@ -11,10 +11,9 @@ alias(
     actual = "@crates//:evcxr_jupyter__evcxr_jupyter",
 )
 
-# evcxr compiles each cell with `cargo`, which it looks up on `PATH`, and
-# `cargo` in turn looks up `rustc` there. The `rules_rust` toolchains provide
-# both (along with the standard library) so no Rust installation is required
-# on the host.
+# evcxr compiles each cell with `cargo`, which it looks up on `PATH` along with
+# `rustc`. The `rules_rust` toolchains provide both (along with the standard
+# library) so no Rust installation is required on the host.
 jupyter_kernelspec(
     name = "rust",
     # Notebook `args` become a `Vec<&str>` named `args`.
@@ -30,6 +29,12 @@ jupyter_kernelspec(
         "@rules_rust//rust/toolchain:current_rustc_lib_files",
     ],
     display_name = "Rust",
+    # The toolchain's `rustc` is `<sysroot>/bin/rustc` and only finds the
+    # standard library when given that sysroot. `EVCXR_RUSTC_ARGS` is added by
+    # `evcxr_build.patch`: arguments for every `rustc` evcxr runs.
+    env = {
+        "EVCXR_RUSTC_ARGS": "--sysroot=$(rlocationpath @rules_rust//rust/toolchain:current_rustc_files)/../..",
+    },
     interrupt_mode = "message",
     language = "rust",
     path_tools = [
